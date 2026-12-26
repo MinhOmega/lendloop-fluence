@@ -1,0 +1,288 @@
+{
+  "id": "LendLoopRequest01",
+  "name": "LendLoop — request notification",
+  "active": false,
+  "nodes": [
+    {
+      "id": "0d7ba280-a01e-41ca-a4a6-405a9725b7e9",
+      "name": "Borrow request events",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lendloop-request",
+        "authentication": "none",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      },
+      "webhookId": "974c6c4c-261b-4694-a600-d75967d2ee64"
+    },
+    {
+      "id": "8de91c5c-fb70-4678-af3c-26cb7239c100",
+      "name": "Verify raw HMAC",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const crypto = require('crypto');\nconst secret = $env.LENDLOOP_WEBHOOK_SECRET;\nif (typeof secret !== 'string' || secret.length < 32) {\n  throw new Error('LENDLOOP_WEBHOOK_SECRET must be a random secret of at least 32 characters');\n}\nconst item = $input.first();\nconst headers = item.json.headers || {};\nconst timestamp = headers['x-lendloop-timestamp'];\nconst signature = headers['x-lendloop-signature'];\nconst deny = (statusCode, code) => [{json:{valid:false,statusCode,code}}];\n// Reject duplicate headers, noncanonical timestamps and malformed signatures.\nif (typeof timestamp !== 'string' || !/^[1-9]\\d{9,10}$/.test(timestamp) ||\n    typeof signature !== 'string' || !/^[a-f0-9]{64}$/.test(signature) ||\n    Math.abs(Math.floor(Date.now()/1000) - Number(timestamp)) > 300) return deny(401,'unauthorized');\nif (typeof headers['content-type'] !== 'string' ||\n    !/^application\\/json(?:\\s*;\\s*charset\\s*=\\s*(?:\"utf-8\"|utf-8))?\\s*$/i.test(headers['content-type'])) return deny(415,'unsupported_media_type');\nif (!item.binary || !item.binary.data) return deny(400,'missing_raw_body');\n// Do not reserialize item.json.body. Verify the exact raw bytes captured by the Webhook node.\nconst raw = await this.helpers.getBinaryDataBuffer(0, 'data');\nif (raw.length > 8192) return deny(413,'payload_too_large');\nconst expected = crypto.createHmac('sha256',secret).update(timestamp+'.','utf8').update(raw).digest();\nif (!crypto.timingSafeEqual(expected,Buffer.from(signature,'hex'))) return deny(401,'unauthorized');\nconst decoded=raw.toString('utf8');\n// Match the Convex receiver: reject invalid UTF-8 or BOM instead of accepting replacement characters.\nif (!Buffer.from(decoded,'utf8').equals(raw) || decoded.charCodeAt(0)===0xfeff) return deny(400,'invalid_utf8');\nlet event;\ntry { event=JSON.parse(decoded); } catch { return deny(400,'invalid_json'); }\nconst validId = v => typeof v==='string' && /^[a-zA-Z0-9_-]{1,128}$/.test(v);\nconst validDate = v => typeof v==='string' && /^\\d{4}-\\d{2}-\\d{2}$/.test(v) &&\n    Number.isFinite(Date.parse(v+'T00:00:00.000Z')) && new Date(v+'T00:00:00.000Z').toISOString().slice(0,10)===v;\nconst eventStatus = {requested:'pending',approved:'approved',declined:'declined',returned:'returned'};\nif (!event || typeof event!=='object' || Array.isArray(event) ||\n    Object.keys(event).sort().join(',') !== 'endDate,eventId,eventType,loanId,recipient,startDate,status,toolName' ||\n    !validId(event.eventId) || !validId(event.loanId) ||\n    !Object.hasOwn(eventStatus,event.eventType) || event.status!==eventStatus[event.eventType] ||\n    !['owner','borrower'].includes(event.recipient) ||\n    typeof event.toolName!=='string' || event.toolName.length<1 || event.toolName.length>100 ||\n    !validDate(event.startDate) || !validDate(event.endDate) || event.startDate>event.endDate)\n  return deny(400,'invalid_event');\n// Only forward the opaque event ID. Convex owns the atomic, durable delivery ledger.\nreturn [{json:{valid:true,eventId:event.eventId,eventType:event.eventType,loanId:event.loanId,recipient:event.recipient}}];"
+      }
+    },
+    {
+      "id": "6c9c6634-7a4e-4d45-aa86-a796cd42e38c",
+      "name": "Authorized event?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "9888a3fa-894e-49a4-a6a4-fc1bc7048c2f",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "d1cc8054-b806-4e88-abde-eb964012374b",
+      "name": "Reject event",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        740,
+        200
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ {ok:false,error:$json.code} }}",
+        "options": {
+          "responseCode": "={{ $json.statusCode }}",
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Cache-Control",
+                "value": "no-store"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "cfc3a7a4-4d61-458d-a8de-98e5f252b1d0",
+      "name": "Sign notification ledger write",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        740,
+        -100
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const crypto=require('crypto');\nconst secret = $env.LENDLOOP_WEBHOOK_SECRET;\nif (typeof secret !== 'string' || secret.length < 32) {\n  throw new Error('LENDLOOP_WEBHOOK_SECRET must be a random secret of at least 32 characters');\n}\nreturn $input.all().map((item,index)=>{\n  const rawBody=JSON.stringify({eventId:item.json.eventId});\n  const timestamp=String(Math.floor(Date.now()/1000));\n  const signature=crypto.createHmac('sha256',secret).update(timestamp+'.','utf8').update(rawBody,'utf8').digest('hex');\n  return {json:{rawBody,timestamp,signature},pairedItem:{item:index}};\n});"
+      }
+    },
+    {
+      "id": "dce180ef-832e-45ef-af0b-7803fa8ceabf",
+      "name": "Record notification atomically",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        980,
+        -100
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.CONVEX_SITE_URL.replace(/\\/+$/, '') + '/automation/notifications' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-lendloop-timestamp",
+              "value": "={{ $json.timestamp }}"
+            },
+            {
+              "name": "x-lendloop-signature",
+              "value": "={{ $json.signature }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ $json.rawBody }}",
+        "options": {
+          "timeout": 10000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "neverError": false
+            }
+          }
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "id": "7ec63f99-d8ce-448d-a4dd-8ed90fc637fa",
+      "name": "Log mock request notification",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1220,
+        -100
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const reply=$input.first().json;\nif (reply.ok!==true || typeof reply.duplicate!=='boolean') throw new Error('Notification ledger returned an invalid acknowledgment');\nconst event=$('Verify raw HMAC').first().json;\n// The committed ledger entry is the mock notification. Execution notes are secondary, not a side effect.\nreturn [{json:{ok:true,duplicate:reply.duplicate,eventId:event.eventId,\n  outcome:reply.duplicate?'already_recorded':'mock_notification_logged',\n  eventType:event.eventType,recipient:event.recipient}}];"
+      }
+    },
+    {
+      "id": "3e6b3dd1-0837-499e-ab63-fee177a1ba2f",
+      "name": "Acknowledge event",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        1460,
+        -100
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ {ok:$json.ok,duplicate:$json.duplicate} }}",
+        "options": {
+          "responseCode": 200,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Cache-Control",
+                "value": "no-store"
+              }
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Borrow request events": {
+      "main": [
+        [
+          {
+            "node": "Verify raw HMAC",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify raw HMAC": {
+      "main": [
+        [
+          {
+            "node": "Authorized event?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Authorized event?": {
+      "main": [
+        [
+          {
+            "node": "Sign notification ledger write",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Reject event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sign notification ledger write": {
+      "main": [
+        [
+          {
+            "node": "Record notification atomically",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record notification atomically": {
+      "main": [
+        [
+          {
+            "node": "Log mock request notification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log mock request notification": {
+      "main": [
+        [
+          {
+            "node": "Acknowledge event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "UTC",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "saveManualExecutions": true,
+    "saveExecutionProgress": false,
+    "executionTimeout": 240,
+    "errorWorkflow": "LendLoopErrors01"
+  },
+  "pinData": {},
+  "tags": []
+}

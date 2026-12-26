@@ -1,0 +1,56 @@
+{
+  "id": "LendLoopErrors01",
+  "name": "LendLoop — automation errors",
+  "active": false,
+  "nodes": [
+    {
+      "id": "6b009d50-a813-48a7-a0f8-6ed3433a96cb",
+      "name": "Automation failed",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "1d3ca781-16b9-4a80-aa7d-d2fbcf70b805",
+      "name": "Sanitized failure record",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        250,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const input=$input.first().json;\nconst execution=input.execution||{};\nconst workflow=input.workflow||{};\nconst trigger=input.trigger||{};\nconst safeId = value => typeof value==='string' && /^[a-zA-Z0-9_-]{1,128}$/.test(value) ? value : null;\nconst knownWorkflows=['LendLoop — request notification','LendLoop — daily overdue reminders'];\n// Do not forward error.message, stack, raw webhook, headers, bodies or credential values.\nreturn [{json:{\n  level:'error',category:'lendloop_automation_failure',\n  recordedAt:new Date().toISOString(),\n  workflowId:safeId(workflow.id),\n  workflowName:knownWorkflows.includes(workflow.name)?workflow.name:'unknown',\n  executionId:safeId(execution.id),\n  source:trigger.error?'trigger':'execution',\n  operatorAction:'Open the failed execution in the private n8n editor; fix the cause and replay with a fresh timestamp. The Convex ledger prevents duplicate mock notifications.'\n}}];"
+      }
+    }
+  ],
+  "connections": {
+    "Automation failed": {
+      "main": [
+        [
+          {
+            "node": "Sanitized failure record",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "UTC",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "saveManualExecutions": true,
+    "saveExecutionProgress": false,
+    "executionTimeout": 240
+  },
+  "pinData": {},
+  "tags": []
+}

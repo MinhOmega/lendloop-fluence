@@ -1,0 +1,36 @@
+{
+  "name": "lendloop",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "format": "prettier --write app components convex n8n tests *.ts *.mts",
+    "format:check": "prettier --check app components convex n8n tests *.ts *.mts",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run && npm run workflows:test",
+    "workflows:build": "node n8n/generate-workflows.mjs",
+    "workflows:test": "node n8n/generate-workflows.mjs --check && node --test n8n/tests/workflows.test.mjs",
+    "convex:dev": "convex dev"
+  },
+  "dependencies": {
+    "@clerk/nextjs": "7.15.3",
+    "convex": "1.52.0",
+    "next": "16.5.3",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "convex-test": "0.0.76",
+    "prettier": "3.10.3",
+    "typescript": "^5.9.3",
+    "vitest": "5.1.2"
+  },
+  "engines": {
+    "node": ">=20.9.0"
+  }
+}

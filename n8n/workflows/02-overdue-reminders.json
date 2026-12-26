@@ -1,0 +1,411 @@
+{
+  "id": "LendLoopOverdue01",
+  "name": "LendLoop — daily overdue reminders",
+  "active": false,
+  "nodes": [
+    {
+      "id": "eb66aa1a-524f-44c2-ad98-4a368194f2a4",
+      "name": "Daily 09 UTC",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 9 * * *"
+            },
+            {
+              "field": "cronExpression",
+              "expression": "0 10-23 * * *"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "99a827ad-dc4c-4368-a4d7-f61fe5939781",
+      "name": "Run now (local verification)",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        180
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "63f87ecd-3c36-48ec-a0ed-e45e56dd8529",
+      "name": "Sign overdue list request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const crypto=require('crypto');\nconst secret = $env.LENDLOOP_WEBHOOK_SECRET;\nif (typeof secret !== 'string' || secret.length < 32) {\n  throw new Error('LENDLOOP_WEBHOOK_SECRET must be a random secret of at least 32 characters');\n}\nreturn $input.all().map((item,index)=>{\n  const rawBody=JSON.stringify({});\n  const timestamp=String(Math.floor(Date.now()/1000));\n  const signature=crypto.createHmac('sha256',secret).update(timestamp+'.','utf8').update(rawBody,'utf8').digest('hex');\n  return {json:{rawBody,timestamp,signature},pairedItem:{item:index}};\n});"
+      }
+    },
+    {
+      "id": "0add1515-0683-4dc4-ae9f-af81d21734f9",
+      "name": "Fetch overdue loans",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.CONVEX_SITE_URL.replace(/\\/+$/, '') + '/automation/overdue' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-lendloop-timestamp",
+              "value": "={{ $json.timestamp }}"
+            },
+            {
+              "name": "x-lendloop-signature",
+              "value": "={{ $json.signature }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ $json.rawBody }}",
+        "options": {
+          "timeout": 10000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "neverError": false
+            }
+          }
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "id": "894cad32-7fdb-4698-af4c-b710b756813d",
+      "name": "Build validated reminder items",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const received=$input.first().json;\nif (!Array.isArray(received.loans) || typeof received.hasMore!=='boolean') throw new Error('Overdue response did not contain loans');\n// A list plus five serial writes, each with at most 3 x 10s + two 1s waits, leaves headroom below 240s.\nif (received.loans.length>5) throw new Error('Overdue response exceeded the five-loan batch limit');\nconst today=new Date().toISOString().slice(0,10);\nconst seen=new Set();\nconst items=[];\nfor (const loan of received.loans) {\n  if (!loan || typeof loan.loanId!=='string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(loan.loanId) ||\n      typeof loan.endDate!=='string' || !/^\\d{4}-\\d{2}-\\d{2}$/.test(loan.endDate) || loan.endDate>=today ||\n      loan.reminderKey!=='overdue:'+loan.loanId+':'+today) throw new Error('Malformed overdue loan response');\n  if (seen.has(loan.reminderKey)) continue;\n  seen.add(loan.reminderKey);\n  // Ignore tool names and all extraneous fields: writeback needs only IDs and keys.\n  items.push({json:{empty:false,loanId:loan.loanId,reminderKey:loan.reminderKey}});\n}\nif (items.length===0 && received.hasMore) throw new Error('Invalid empty overdue batch with backlog');\nreturn items.length ? items : [{json:{empty:true}}];"
+      }
+    },
+    {
+      "id": "1cb112d4-66cc-47c8-ac14-564b47d47da1",
+      "name": "Any overdue loans?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        960,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "00319704-4c6b-40b7-a468-c454d7d06ed5",
+              "leftValue": "={{ !$json.empty }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "54b6271d-2861-4457-aeb4-b25f608c9a8f",
+      "name": "No overdue loans",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        220
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return [{json:{ok:true,remindersLogged:0,duplicates:0,failed:0,outcome:'nothing_due'}}];"
+      }
+    },
+    {
+      "id": "797c6443-e816-4d81-a7a1-774d570b5f46",
+      "name": "Loop one loan at a time",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        1200,
+        -100
+      ],
+      "parameters": {
+        "batchSize": 1,
+        "options": {
+          "reset": false
+        }
+      }
+    },
+    {
+      "id": "b35cb180-98b1-4b55-aa9c-9f341dcee7af",
+      "name": "Sign reminder writeback",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1440,
+        -20
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const crypto=require('crypto');\nconst secret = $env.LENDLOOP_WEBHOOK_SECRET;\nif (typeof secret !== 'string' || secret.length < 32) {\n  throw new Error('LENDLOOP_WEBHOOK_SECRET must be a random secret of at least 32 characters');\n}\nreturn $input.all().map((item,index)=>{\n  const rawBody=JSON.stringify({loanId:item.json.loanId,reminderKey:item.json.reminderKey});\n  const timestamp=String(Math.floor(Date.now()/1000));\n  const signature=crypto.createHmac('sha256',secret).update(timestamp+'.','utf8').update(rawBody,'utf8').digest('hex');\n  return {json:{rawBody,timestamp,signature},pairedItem:{item:index}};\n});"
+      }
+    },
+    {
+      "id": "b987e007-c39d-4d85-a651-414800d77657",
+      "name": "Record reminder atomically",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1680,
+        -20
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.CONVEX_SITE_URL.replace(/\\/+$/, '') + '/automation/reminders' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-lendloop-timestamp",
+              "value": "={{ $json.timestamp }}"
+            },
+            {
+              "name": "x-lendloop-signature",
+              "value": "={{ $json.signature }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ $json.rawBody }}",
+        "options": {
+          "timeout": 10000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "neverError": false
+            }
+          }
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "3786fcce-88d8-4cbe-a315-65a6ad209d68",
+      "name": "Log mock reminder outcome",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1920,
+        -20
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const result=$input.first().json;\nif (result.ok!==true || typeof result.duplicate!=='boolean') {\n  // Keep processing other loans, then fail overall with a safe count for operator visibility.\n  return [{json:{ok:false,outcome:'writeback_failed'}}];\n}\nreturn [{json:{ok:true,duplicate:result.duplicate,outcome:result.duplicate?'already_recorded':'mock_reminder_logged'}}];"
+      }
+    },
+    {
+      "id": "04d10738-bd2e-4c45-a57b-764b324f41bc",
+      "name": "Summarize or raise failure",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1460,
+        -220
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const results=$input.all().map(item=>item.json);\nconst failed=results.filter(item=>item.ok!==true).length;\nconst duplicates=results.filter(item=>item.ok===true && item.duplicate===true).length;\nconst remindersLogged=results.length-failed-duplicates;\nif (failed) throw new Error('Overdue reminder run incomplete: '+failed+' failed; '+remindersLogged+' committed; '+duplicates+' already recorded. Retry the same UTC day; hourly sweeps resume, and writeback dedupes.');\nif ($('Fetch overdue loans').first().json.hasMore===true) throw new Error('Overdue reminder batch committed; additional loans remain. The next hourly sweep (through 23 UTC) resumes; manual run also available today.');\nreturn [{json:{ok:true,remindersLogged,duplicates,failed:0}}];"
+      }
+    }
+  ],
+  "connections": {
+    "Daily 09 UTC": {
+      "main": [
+        [
+          {
+            "node": "Sign overdue list request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run now (local verification)": {
+      "main": [
+        [
+          {
+            "node": "Sign overdue list request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sign overdue list request": {
+      "main": [
+        [
+          {
+            "node": "Fetch overdue loans",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch overdue loans": {
+      "main": [
+        [
+          {
+            "node": "Build validated reminder items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build validated reminder items": {
+      "main": [
+        [
+          {
+            "node": "Any overdue loans?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any overdue loans?": {
+      "main": [
+        [
+          {
+            "node": "Loop one loan at a time",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No overdue loans",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop one loan at a time": {
+      "main": [
+        [
+          {
+            "node": "Summarize or raise failure",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Sign reminder writeback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sign reminder writeback": {
+      "main": [
+        [
+          {
+            "node": "Record reminder atomically",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record reminder atomically": {
+      "main": [
+        [
+          {
+            "node": "Log mock reminder outcome",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log mock reminder outcome": {
+      "main": [
+        [
+          {
+            "node": "Loop one loan at a time",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "UTC",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "saveManualExecutions": true,
+    "saveExecutionProgress": false,
+    "executionTimeout": 240,
+    "errorWorkflow": "LendLoopErrors01"
+  },
+  "pinData": {},
+  "tags": []
+}

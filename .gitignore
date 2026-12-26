@@ -1,0 +1,13 @@
+node_modules/
+.next/
+.vercel/
+.convex/
+coverage/
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+n8n-data/
+.n8n/
+*.log
+.DS_Store
